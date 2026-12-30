@@ -45,7 +45,7 @@ from PySide6.QtWidgets import (
 
 import pgs_hdr_core as core
 
-APP_TITLE = "SUP 字幕 HDR 调色工具 v1.1"
+APP_TITLE = "SUP 字幕 HDR 调色工具 v1.2"
 
 
 def _resource_path(rel_path: str) -> str:
@@ -349,7 +349,7 @@ class MainWindow(QMainWindow):
         hdr = QHBoxLayout()
         title = QLabel("SUP 字幕 HDR 调色工具")
         title.setStyleSheet("font-size: 14pt; font-weight: bold; color: #F9FAFB;")
-        subtitle = QLabel("蓝光 PGS (.sup) 无损调色台 · 像素面积白点探测 · Oklab 保色相回转 · 实时双画面对比")
+        subtitle = QLabel("蓝光 PGS (.sup) 无损调色台 · 像素面积白点探测 · 智能防 MKV 跳帧 · Oklab 保色相回转")
         subtitle.setStyleSheet("color: #9CA3AF; font-size: 9pt;")
         hdr_text = QVBoxLayout()
         hdr_text.setSpacing(1)
@@ -410,6 +410,9 @@ class MainWindow(QMainWindow):
         self.lbl_diag_res.setStyleSheet("color: #D1D5DB;")
         self.lbl_diag_y = QLabel("最高亮度 Y：—    正文主亮度 Y：—")
         self.lbl_diag_y.setStyleSheet("color: #D1D5DB;")
+        self.lbl_diag_timing = QLabel("帧时序：—")
+        self.lbl_diag_timing.setWordWrap(True)
+        self.lbl_diag_timing.setStyleSheet("color: #9CA3AF; font-size: 8.5pt;")
         self.lbl_diag_msg = QLabel("请先添加或拖入一个 .sup 字幕文件。")
         self.lbl_diag_msg.setWordWrap(True)
         self.lbl_diag_msg.setStyleSheet(
@@ -420,6 +423,7 @@ class MainWindow(QMainWindow):
         self.btn_apply_rec.setEnabled(False)
         vd.addWidget(self.lbl_diag_res)
         vd.addWidget(self.lbl_diag_y)
+        vd.addWidget(self.lbl_diag_timing)
         vd.addWidget(self.lbl_diag_msg)
         vd.addWidget(self.btn_apply_rec)
         left.addWidget(gb_diag)
@@ -627,9 +631,6 @@ class MainWindow(QMainWindow):
         self.chk_to_bt2020 = QCheckBox("转 BT.2020 广色域")
         self.chk_to_bt2020.setChecked(True)
         adv0.addWidget(self.chk_to_bt2020)
-        adv0.addSpacing(10)
-        self.chk_pure_white_0 = QCheckBox("近灰锁定纯白（去偏绿）")
-        adv0.addWidget(self.chk_pure_white_0)
         adv0.addStretch()
         p0l.addLayout(adv0)
         self.stack_params.addWidget(p0)
@@ -673,15 +674,9 @@ class MainWindow(QMainWindow):
         g2_row.addWidget(self.spin_hdlg)
         p1l.addLayout(g2_row)
 
-        adv1 = QHBoxLayout()
-        self.chk_pure_white_1 = QCheckBox("近灰锁定纯白（去轻微偏绿/偏色）")
-        adv1.addWidget(self.chk_pure_white_1)
-        adv1.addSpacing(16)
-        lbl_hnote = QLabel("注：若已有高灰阶 SDR 源，优先用「SDR → HDR」模式，渐变更平滑。")
+        lbl_hnote = QLabel("注：若已有高灰阶 SDR 源，优先用「SDR → HDR」模式，渐变更平滑；倍率设为 ×1.00 可仅做防跳帧修复。")
         lbl_hnote.setStyleSheet("color: #9CA3AF; font-size: 8.5pt;")
-        adv1.addWidget(lbl_hnote)
-        adv1.addStretch()
-        p1l.addLayout(adv1)
+        p1l.addWidget(lbl_hnote)
         p1l.addStretch()
         self.stack_params.addWidget(p1)
 
@@ -717,13 +712,28 @@ class MainWindow(QMainWindow):
         self.chk_to_bt709 = QCheckBox("转回 BT.709 标准色域")
         self.chk_to_bt709.setChecked(True)
         adv2.addWidget(self.chk_to_bt709)
-        adv2.addSpacing(10)
-        self.chk_pure_white_2 = QCheckBox("近灰锁定纯白")
-        adv2.addWidget(self.chk_pure_white_2)
         adv2.addStretch()
         p2l.addLayout(adv2)
         p2l.addStretch()
         self.stack_params.addWidget(p2)
+
+        # Shared options row across all 3 modes
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.HLine)
+        sep.setStyleSheet("color: #30343F; background-color: #30343F; max-height: 1px;")
+        vpa.addWidget(sep)
+
+        shared_row = QHBoxLayout()
+        shared_row.setSpacing(18)
+        self.chk_pure_white = QCheckBox("近灰锁定纯白（去除轻微偏绿/偏色）")
+        self.chk_fix_timing = QCheckBox("防 MKV 1ms 跳帧（精确帧网格对齐 -1ms）")
+        self.chk_fix_timing.setToolTip(
+            "修复按 23.976 等近似帧率生成、导致封装进 MKV 后逐帧动效卡顿跳帧的时间码漂移"
+        )
+        shared_row.addWidget(self.chk_pure_white)
+        shared_row.addWidget(self.chk_fix_timing)
+        shared_row.addStretch()
+        vpa.addLayout(shared_row)
 
         right.addWidget(gb_params)
 
@@ -793,9 +803,9 @@ class MainWindow(QMainWindow):
         self.combo_out_gamma.currentIndexChanged.connect(self._on_params_changed)
         self.chk_to_bt709.toggled.connect(self._on_params_changed)
 
-        # Sync pure-white checkboxes across 3 mode panels
-        for chk in (self.chk_pure_white_0, self.chk_pure_white_1, self.chk_pure_white_2):
-            chk.toggled.connect(self._on_pure_white_toggled)
+        # Shared checkboxes across all 3 mode panels
+        self.chk_pure_white.toggled.connect(self._on_pure_white_toggled)
+        self.chk_fix_timing.toggled.connect(self._on_fix_timing_toggled)
 
         self.btn_convert.clicked.connect(self._on_start_convert)
         self.btn_open_out.clicked.connect(self._on_open_out)
@@ -870,6 +880,8 @@ class MainWindow(QMainWindow):
             self._current_analysis = None
             self.lbl_diag_res.setText("分辨率：—    总帧数：—    调色板：—")
             self.lbl_diag_y.setText("最高亮度 Y：—    正文主亮度 Y：—")
+            self.lbl_diag_timing.setText("帧时序：—")
+            self.lbl_diag_timing.setStyleSheet("color: #9CA3AF; font-size: 8.5pt;")
             self.lbl_diag_msg.setText("请先添加或拖入一个 .sup 字幕文件。")
             self.btn_apply_rec.setEnabled(False)
             self.combo_frames.clear()
@@ -888,6 +900,8 @@ class MainWindow(QMainWindow):
         self.combo_frames.clear()
         self.lbl_diag_res.setText("分辨率：—    总帧数：—    调色板：—")
         self.lbl_diag_y.setText("最高亮度 Y：—    正文主亮度 Y：—")
+        self.lbl_diag_timing.setText("帧时序：—")
+        self.lbl_diag_timing.setStyleSheet("color: #9CA3AF; font-size: 8.5pt;")
         self.lbl_diag_msg.setText("请先添加或拖入一个 .sup 字幕文件。")
         self.lbl_orig_img.setPixmap(QPixmap())
         self.lbl_new_img.setPixmap(QPixmap())
@@ -938,6 +952,11 @@ class MainWindow(QMainWindow):
             self.lbl_diag_y.setText(
                 f"最高亮度 Y={a.max_y_overall}    正文主亮度 Y={a.typical_y}{share_txt}"
             )
+        self.lbl_diag_timing.setText(f"帧时序：{a.timing_summary}")
+        if a.recommend_fix_timing:
+            self.lbl_diag_timing.setStyleSheet("color: #F87171; font-size: 8.5pt; font-weight: bold;")
+        else:
+            self.lbl_diag_timing.setStyleSheet("color: #34D399; font-size: 8.5pt;")
         self.lbl_diag_msg.setText(a.diagnosis)
         self.btn_apply_rec.setEnabled(True)
 
@@ -968,6 +987,9 @@ class MainWindow(QMainWindow):
             self.rb_mode_s2h.setChecked(True)
             self.stack_params.setCurrentIndex(0)
             self._set_peak(int(round(a.recommended_peak_nits)))
+        self.chk_fix_timing.blockSignals(True)
+        self.chk_fix_timing.setChecked(a.recommend_fix_timing)
+        self.chk_fix_timing.blockSignals(False)
         self._update_suffix_auto()
         self._refresh_preview()
 
@@ -991,7 +1013,9 @@ class MainWindow(QMainWindow):
             sdr_ref_nits=float(self.spin_sdr_ref.value()),
             output_gamma=float(self.combo_out_gamma.currentData() or 2.4),
             convert_to_bt709=self.chk_to_bt709.isChecked(),
-            neutral_snap_tol=5 if self.chk_pure_white_0.isChecked() else 0,
+            neutral_snap_tol=5 if self.chk_pure_white.isChecked() else 0,
+            fix_frame_timing=self.chk_fix_timing.isChecked(),
+            timing_pad_ms=1.0,
         )
 
     def _on_mode_changed(self, idx: int) -> None:
@@ -1000,12 +1024,11 @@ class MainWindow(QMainWindow):
         self._refresh_preview()
 
     def _on_pure_white_toggled(self, checked: bool) -> None:
-        for chk in (self.chk_pure_white_0, self.chk_pure_white_1, self.chk_pure_white_2):
-            chk.blockSignals(True)
-            chk.setChecked(checked)
-            chk.blockSignals(False)
         self._update_suffix_auto()
         self._refresh_preview()
+
+    def _on_fix_timing_toggled(self, checked: bool) -> None:
+        self._update_suffix_auto()
 
     def _set_peak(self, peak: int) -> None:
         peak = max(100, min(1500, int(peak)))

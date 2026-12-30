@@ -36,6 +36,17 @@ _MATRICES = {
 }
 
 
+# Standard Blu-ray PGS frame-rate codes: code -> (num, den, label)
+FPS_MAP: Dict[int, Tuple[int, int, str]] = {
+    0x10: (24000, 1001, "23.976"),
+    0x20: (24, 1, "24"),
+    0x30: (25, 1, "25"),
+    0x40: (30000, 1001, "29.97"),
+    0x60: (50, 1, "50"),
+    0x70: (60000, 1001, "59.94"),
+}
+
+
 DEFAULT_TARGET_NITS = 203.0  # ITU-R BT.2408 reference white
 
 
@@ -57,6 +68,8 @@ class ConvertConfig:
     convert_to_bt709: bool = True
     # Shared
     neutral_snap_tol: int = 0       # 0 = off; 5 = snap near-neutral grays to pure neutral (Cr=Cb=128)
+    fix_frame_timing: bool = False  # Snap drifted PTS/DTS to exact frame grid minus pad to prevent MKV 1ms stutter
+    timing_pad_ms: float = 1.0
 
 
 @dataclasses.dataclass
@@ -97,6 +110,14 @@ class SupAnalysis:
     sample_frames: List[SampleFrame] = dataclasses.field(default_factory=list)
     white_share: float = 0.0
     probe_method: str = ""
+    fps_label: str = "23.976"
+    motion_frames: int = 0
+    late_frames: int = 0
+    late_pct: float = 0.0
+    avg_offset_ms: float = 0.0
+    max_offset_ms: float = 0.0
+    recommend_fix_timing: bool = False
+    timing_summary: str = ""
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
@@ -368,6 +389,14 @@ def output_is_hdr(cfg: ConvertConfig, source_is_hdr: bool = False) -> bool:
 
 def suggest_suffix(cfg: ConvertConfig) -> str:
     """Generate a clear, descriptive output filename suffix."""
+    timing_only = (
+        cfg.mode == "hdr_adjust"
+        and abs(cfg.hdr_gain - 1.0) < 1e-6
+        and cfg.neutral_snap_tol == 0
+        and cfg.fix_frame_timing
+    )
+    if timing_only:
+        return ".sync"
     if cfg.mode == "sdr_to_hdr":
         parts = [f"HDR_{int(round(cfg.peak_nits))}nit"]
     elif cfg.mode == "hdr_adjust":
@@ -376,7 +405,27 @@ def suggest_suffix(cfg: ConvertConfig) -> str:
         parts = [f"SDR_{int(round(cfg.sdr_ref_nits))}nit"]
     if cfg.neutral_snap_tol > 0:
         parts.append("pureW")
+    if cfg.fix_frame_timing:
+        parts.append("sync")
     return "." + "_".join(parts)
+
+
+def snap_pts_to_grid(
+    pts_ticks: int,
+    num: int,
+    den: int,
+    pad_ms: float = 1.0,
+    max_snap_ms: float = 15.0,
+) -> int:
+    """Snap a 90 kHz PGS PTS tick onto the exact video frame grid minus `pad_ms`."""
+    if pts_ticks <= 0:
+        return pts_ticks
+    t = pts_ticks / 90000.0
+    k = round(t * num / den)
+    grid_t = k * den / num
+    if abs((t - grid_t) * 1000.0) <= max_snap_ms:
+        return max(0, int(round((grid_t - pad_ms / 1000.0) * 90000.0)))
+    return pts_ticks
 
 
 def format_timestamp(sec: float) -> str:
@@ -788,8 +837,9 @@ def analyze_sup_file(path: str, max_samples: int = 10) -> SupAnalysis:
     first_pts: Optional[float] = None
     last_pts = 0.0
 
-    # Record candidate PCS positions (start_pos, pts_sec, has_obj, cw, ch)
+    # Record candidate PCS positions (start_pos, pts_sec, cw, ch)
     candidates: List[Tuple[int, float, int, int]] = []
+    active_pts_list: List[float] = []
     cur_pcs: Optional[Tuple[int, float, int, int, int]] = None  # (pos, pts, cw, ch, num_objs)
 
     while pos + 13 <= n:
@@ -812,6 +862,8 @@ def analyze_sup_file(path: str, max_samples: int = 10) -> SupAnalysis:
                 resolutions[(cw, ch)] += 1
                 fps_codes[fr] += 1
                 num_objs = data[pay_start + 10]
+                if num_objs >= 1:
+                    active_pts_list.append(pts_sec)
                 cur_pcs = (pos, pts_sec, cw, ch, num_objs)
             else:
                 cur_pcs = None
@@ -840,7 +892,38 @@ def analyze_sup_file(path: str, max_samples: int = 10) -> SupAnalysis:
 
     resolution = resolutions.most_common(1)[0][0] if resolutions else (1920, 1080)
     fps_code = fps_codes.most_common(1)[0][0] if fps_codes else 0x10
+    fps_num, fps_den, fps_label = FPS_MAP.get(fps_code, (24000, 1001, "23.976"))
+    frame_sec = fps_den / float(fps_num)
     duration_sec = max(0.0, last_pts - (first_pts or 0.0))
+
+    # Detect drifted/late 1-frame motion PTS that will stutter on MKV 1ms rounding
+    motion_pts: List[float] = []
+    for i in range(1, len(active_pts_list)):
+        dt = active_pts_list[i] - active_pts_list[i - 1]
+        if 0.7 * frame_sec <= dt <= 1.3 * frame_sec:
+            motion_pts.append(active_pts_list[i])
+    motion_frames = len(motion_pts)
+    late_frames = 0
+    offsets_ms: List[float] = []
+    for t in motion_pts:
+        k = round(t * fps_num / fps_den)
+        grid_t = k * fps_den / fps_num
+        offsets_ms.append((t - grid_t) * 1000.0)
+        if round(t * 1000.0) > round(grid_t * 1000.0):
+            late_frames += 1
+    late_pct = (late_frames / motion_frames * 100.0) if motion_frames > 0 else 0.0
+    avg_offset_ms = (sum(offsets_ms) / len(offsets_ms)) if offsets_ms else 0.0
+    max_offset_ms = max(offsets_ms) if offsets_ms else 0.0
+    recommend_fix_timing = (motion_frames >= 20) and (late_pct >= 5.0 or max_offset_ms >= 1.5)
+    if motion_frames < 20:
+        timing_summary = f"{fps_label}fps · 静态对白为主，无需帧微调"
+    elif recommend_fix_timing:
+        timing_summary = (
+            f"{fps_label}fps · 检测到 {late_frames}/{motion_frames} 帧 ({late_pct:.1f}%) 偏晚"
+            f"（最大 +{max_offset_ms:.1f}ms），建议防跳帧"
+        )
+    else:
+        timing_summary = f"{fps_label}fps · 帧时序正常（{late_pct:.1f}% 偏晚），无需微调"
 
     if pds_max_ys:
         fallback_y = collections.Counter(pds_max_ys).most_common(1)[0][0]
@@ -966,6 +1049,14 @@ def analyze_sup_file(path: str, max_samples: int = 10) -> SupAnalysis:
         sample_frames=sample_frames,
         white_share=white_share,
         probe_method=probe_method,
+        fps_label=fps_label,
+        motion_frames=motion_frames,
+        late_frames=late_frames,
+        late_pct=late_pct,
+        avg_offset_ms=avg_offset_ms,
+        max_offset_ms=max_offset_ms,
+        recommend_fix_timing=recommend_fix_timing,
+        timing_summary=timing_summary,
     )
 
 
@@ -1086,8 +1177,15 @@ def convert_sup_file(
     cache: Dict[Tuple[int, int, int], Tuple[int, int, int]] = {}
     pds_count = 0
     entries_updated = 0
+    timing_adjusted = 0
     done = 0
     last_report = 0
+    cur_fps_code = 0x10
+    skip_color = (
+        cfg.mode == "hdr_adjust"
+        and abs(cfg.hdr_gain - 1.0) < 1e-6
+        and cfg.neutral_snap_tol == 0
+    )
 
     os.makedirs(os.path.dirname(os.path.abspath(dst_path)), exist_ok=True)
     tmp_path = dst_path + ".tmp_converting"
@@ -1119,7 +1217,21 @@ def convert_sup_file(
                     done += 13 + len(payload)
                     break
 
-                if stype == SEG_PDS and ssize >= 7:
+                if stype == SEG_PCS and ssize >= 5:
+                    cur_fps_code = payload[4]
+
+                out_header = header
+                if cfg.fix_frame_timing:
+                    pts_ticks, dts_ticks = struct.unpack_from(">II", header, 2)
+                    fps_num, fps_den, _ = FPS_MAP.get(cur_fps_code, (24000, 1001, "23.976"))
+                    new_pts = snap_pts_to_grid(pts_ticks, fps_num, fps_den, cfg.timing_pad_ms)
+                    if new_pts != pts_ticks:
+                        delta = new_pts - pts_ticks
+                        new_dts = max(0, min(new_pts, dts_ticks + delta)) if dts_ticks > 0 else 0
+                        out_header = header[:2] + struct.pack(">II", new_pts, new_dts) + header[10:]
+                        timing_adjusted += 1
+
+                if stype == SEG_PDS and ssize >= 7 and not skip_color:
                     pds_count += 1
                     buf = bytearray(payload)
                     for i in range(2, ssize - 4, 5):
@@ -1138,10 +1250,12 @@ def convert_sup_file(
                         buf[i + 2] = mapped[1]
                         buf[i + 3] = mapped[2]
                         entries_updated += 1
-                    fout.write(header)
+                    fout.write(out_header)
                     fout.write(buf)
                 else:
-                    fout.write(header)
+                    if stype == SEG_PDS and ssize >= 7:
+                        pds_count += 1
+                    fout.write(out_header)
                     fout.write(payload)
 
                 done += 13 + ssize
@@ -1168,4 +1282,5 @@ def convert_sup_file(
         "pds_count": pds_count,
         "entries_updated": entries_updated,
         "unique_colors": len(cache),
+        "timing_adjusted": timing_adjusted,
     }

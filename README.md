@@ -16,6 +16,7 @@
   - **HDR 亮度微调**：直接按倍率（`0.30× ~ 4.00×`）或目标正文 `nits` 无损拉亮 / 压暗已有 HDR `.sup`。
   - **HDR → SDR 还原**：将 PQ / BT.2020 HDR `.sup` 精确转换回标准 BT.709 SDR `.sup`。
 - **可选「近灰锁定纯白」**：一键去除部分压制稿灰白字上的轻微偏绿/偏色。
+- **智能防 MKV 1ms 跳帧检测与帧网格修复（v1.2 新增）**：自动检测因近似帧率（如 `23.976` vs 精确 `24000/1001`）导致的 PGS 时间码漂移与 MKV 1ms 取整跳帧风险；勾选后无损吸附回精确视频帧网格（留 `-1ms` 安全垫），一键根治逐帧特效卡顿跳帧。
 - **拖放批量处理**：支持直接拖入多个 `.sup` 文件或整个文件夹。
 
 ## 色彩流水线
@@ -31,7 +32,7 @@ HDR 微调  ：Y'CbCr(2020)    → PQ⁻¹  → ×Gain(nits) → PQ(ST.2084) →
 
 ## 下载与使用（Windows）
 
-1. 前往 [**Releases**](https://github.com/sisuiixingkong/SUP-HDR-Tool/releases) 下载 `SUP-HDR-Tool-v1.1.0-Windows-x64.zip`。
+1. 前往 [**Releases**](https://github.com/sisuiixingkong/SUP-HDR-Tool/releases) 下载 `SUP-HDR-Tool-v1.2.0-Windows-x64.zip`。
 2. 解压到任意文件夹，双击运行 `SUP字幕HDR调色工具.exe`（无需安装 Python）。
 3. 拖入 `.sup` 字幕 → 点击 **「一键应用智能推荐参数」** → 查看右侧实时预览 → 点击 **「开始批量转换」**。
 
