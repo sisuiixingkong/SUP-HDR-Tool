@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -49,6 +50,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QStackedWidget,
@@ -58,7 +60,7 @@ from PySide6.QtWidgets import (
 
 import pgs_hdr_core as core
 
-APP_TITLE = "SUP 字幕 HDR 调色工具 v1.3"
+APP_TITLE = "SUP 字幕 HDR 调色工具 v1.3.1"
 
 
 def _resource_path(rel_path: str) -> str:
@@ -245,6 +247,32 @@ QFrame#previewBox {
     border: 1px solid #30343F;
     border-radius: 6px;
 }
+QFrame#advPanel {
+    background-color: #1A1D24;
+    border: 1px solid #2E3440;
+    border-radius: 6px;
+}
+QWidget#advWrap {
+    background-color: transparent;
+}
+QPushButton#advToggleBtn {
+    background-color: #232732;
+    border: 1px solid #374151;
+    border-radius: 6px;
+    padding: 3px 10px;
+    font-size: 8.5pt;
+    color: #9CA3AF;
+}
+QPushButton#advToggleBtn:hover {
+    background-color: #2D3342;
+    border-color: #4B5563;
+    color: #E5E7EB;
+}
+QPushButton#advToggleBtn:checked {
+    background-color: #1E293B;
+    border-color: #3B82F6;
+    color: #93C5FD;
+}
 """
 
 
@@ -399,8 +427,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(APP_TITLE)
         self.setAcceptDrops(True)
-        self.resize(1220, 835)
-        self.setMinimumSize(1080, 745)
+        self.resize(1260, 865)
+        self.setMinimumSize(1120, 760)
 
         self._files: List[str] = []
         self._analyses: Dict[str, core.SupAnalysis] = {}
@@ -414,6 +442,8 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._connect_signals()
         self._update_suffix_auto()
+        self._update_adv_panel_visibility()
+        self._update_adv_toggle_label()
         self._center_on_screen()
 
     def _center_on_screen(self) -> None:
@@ -436,7 +466,7 @@ class MainWindow(QMainWindow):
         hdr = QHBoxLayout()
         title = QLabel("SUP 字幕 HDR 调色工具")
         title.setStyleSheet("font-size: 14pt; font-weight: bold; color: #F9FAFB;")
-        subtitle = QLabel("蓝光 PGS (.sup) 无损调色台 · 像素面积白点探测 · 智能防 MKV 跳帧 · Oklab 保色相回转")
+        subtitle = QLabel("蓝光 PGS (.sup) 无损调色台 · 自动体检推荐亮度 · 实时对比预览 · 智能防跳帧")
         subtitle.setStyleSheet("color: #9CA3AF; font-size: 9pt;")
         hdr_text = QVBoxLayout()
         hdr_text.setSpacing(1)
@@ -582,7 +612,7 @@ class MainWindow(QMainWindow):
         self.lbl_orig_title.setStyleSheet("color: #9CA3AF; font-weight: bold;")
         self.box_orig = QFrame()
         self.box_orig.setObjectName("previewBox")
-        self.box_orig.setMinimumHeight(210)
+        self.box_orig.setMinimumHeight(175)
         box_orig_l = QVBoxLayout(self.box_orig)
         box_orig_l.setContentsMargins(10, 10, 10, 10)
         self.lbl_orig_img = QLabel("添加 .sup 后自动显示字幕画面")
@@ -604,7 +634,7 @@ class MainWindow(QMainWindow):
         self.lbl_new_title.setStyleSheet("color: #60A5FA; font-weight: bold;")
         self.box_new = QFrame()
         self.box_new.setObjectName("previewBox")
-        self.box_new.setMinimumHeight(210)
+        self.box_new.setMinimumHeight(175)
         box_new_l = QVBoxLayout(self.box_new)
         box_new_l.setContentsMargins(10, 10, 10, 10)
         self.lbl_new_img = QLabel("调整下方滑块可实时对比亮度变化")
@@ -624,7 +654,9 @@ class MainWindow(QMainWindow):
 
         # Card 5: Parameters
         gb_params = QGroupBox("调色模式与亮度参数")
+        gb_params.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         vpa = QVBoxLayout(gb_params)
+        vpa.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         vpa.setSpacing(8)
 
         mode_row = QHBoxLayout()
@@ -645,48 +677,14 @@ class MainWindow(QMainWindow):
         vpa.addLayout(mode_row)
 
         self.stack_params = QStackedWidget()
+        self.stack_params.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         vpa.addWidget(self.stack_params)
 
-        # Page 0: SDR -> HDR (with HDR10 + Dolby Vision dual-output calibration)
+        # Page 0: SDR -> HDR (minimal core sliders; advanced calibration sits in collapsible panel)
         p0 = QWidget()
         p0l = QVBoxLayout(p0)
         p0l.setContentsMargins(0, 4, 0, 0)
-        p0l.setSpacing(7)
-
-        spec_row = QHBoxLayout()
-        spec_row.setSpacing(8)
-        spec_row.addWidget(QLabel("输出规格："))
-        self.chk_out_hdr10 = QCheckBox("HDR10")
-        self.chk_out_hdr10.setChecked(True)
-        self.chk_out_dv = QCheckBox("Dolby Vision (DV)")
-        self.chk_out_dv.setChecked(False)
-        self.lbl_dual_badge = QLabel("×2")
-        self.lbl_dual_badge.setStyleSheet(
-            "color: #93C5FD; background-color: #1E3A5F; border: 1px solid #3B82F6;"
-            "border-radius: 9px; padding: 1px 7px; font-size: 8pt; font-weight: bold;"
-        )
-        self.lbl_dual_badge.setVisible(False)
-        spec_row.addWidget(self.chk_out_hdr10)
-        spec_row.addWidget(self.chk_out_dv)
-        spec_row.addWidget(self.lbl_dual_badge)
-        spec_row.addSpacing(8)
-        spec_row.addWidget(QLabel("预览："))
-        self.combo_preview_spec = QComboBox()
-        self.combo_preview_spec.addItem("HDR10", "hdr10")
-        self.combo_preview_spec.addItem("DV", "dv")
-        self.combo_preview_spec.setFixedWidth(98)
-        self.combo_preview_spec.setEnabled(False)
-        spec_row.addWidget(self.combo_preview_spec)
-        spec_row.addSpacing(8)
-        spec_row.addWidget(QLabel("标定预设："))
-        self.combo_hdr_preset = QComboBox()
-        self.combo_hdr_preset.addItem("智能推荐 · ITU 203 nits (透亮)", (203.0, 1.00, 1.00, "dlg"))
-        self.combo_hdr_preset.addItem("OPPO 203 HDR10 标准 (180·1.05·0.96)", (180.0, 1.05, 0.96, "dlg"))
-        self.combo_hdr_preset.addItem("影院暗室柔和 (150·1.00·1.00)", (150.0, 1.00, 1.00, "dlg"))
-        self.combo_hdr_preset.addItem("OPPO 203 DV 标准 (110·1.15·0.92)", (110.0, 1.15, 0.92, "dlg"))
-        self.combo_hdr_preset.addItem("纯白满幅 203 nits (Peak=203)", (203.0, 1.00, 1.00, "peak"))
-        spec_row.addWidget(self.combo_hdr_preset, 1)
-        p0l.addLayout(spec_row)
+        p0l.setSpacing(8)
 
         # Peak nits slider
         s1_row = QHBoxLayout()
@@ -721,81 +719,7 @@ class MainWindow(QMainWindow):
         s2_row.addWidget(self.slider_dlg, 1)
         s2_row.addWidget(self.spin_dlg)
         p0l.addLayout(s2_row)
-
-        adv0 = QHBoxLayout()
-        adv0.setSpacing(6)
-        adv0.addWidget(QLabel("饱和度："))
-        self.spin_sat = QDoubleSpinBox()
-        self.spin_sat.setRange(0.70, 1.50)
-        self.spin_sat.setSingleStep(0.01)
-        self.spin_sat.setValue(1.00)
-        self.spin_sat.setFixedWidth(78)
-        adv0.addWidget(self.spin_sat)
-        adv0.addSpacing(6)
-        adv0.addWidget(QLabel("中间调："))
-        self.spin_mid = QDoubleSpinBox()
-        self.spin_mid.setRange(0.80, 1.20)
-        self.spin_mid.setSingleStep(0.01)
-        self.spin_mid.setValue(1.00)
-        self.spin_mid.setFixedWidth(78)
-        adv0.addWidget(self.spin_mid)
-        adv0.addSpacing(6)
-        adv0.addWidget(QLabel("伽马："))
-        self.combo_in_gamma = QComboBox()
-        self.combo_in_gamma.addItem("2.4 (BT.1886)", 2.4)
-        self.combo_in_gamma.addItem("2.2 (常用)", 2.2)
-        self.combo_in_gamma.setMinimumWidth(116)
-        adv0.addWidget(self.combo_in_gamma)
-        adv0.addSpacing(6)
-        adv0.addWidget(QLabel("色域："))
-        self.combo_in_matrix = QComboBox()
-        self.combo_in_matrix.addItem("BT.709", "bt709")
-        self.combo_in_matrix.addItem("BT.601", "bt601")
-        self.combo_in_matrix.setMinimumWidth(80)
-        adv0.addWidget(self.combo_in_matrix)
-        adv0.addSpacing(6)
-        self.chk_to_bt2020 = QCheckBox("BT.2020")
-        self.chk_to_bt2020.setChecked(True)
-        adv0.addWidget(self.chk_to_bt2020)
-        adv0.addStretch()
-        p0l.addLayout(adv0)
-
-        # Collapsible DV secondary calibration row (shown when Dolby Vision is checked)
-        self.widget_dv_row = QWidget()
-        dv_l = QHBoxLayout(self.widget_dv_row)
-        dv_l.setContentsMargins(0, 2, 0, 0)
-        dv_l.setSpacing(6)
-        lbl_dv = QLabel("DV 标定：")
-        lbl_dv.setStyleSheet("color: #60A5FA; font-weight: bold;")
-        dv_l.addWidget(lbl_dv)
-        self.combo_dv_preset = QComboBox()
-        self.combo_dv_preset.addItem("OPPO 203 DV 标准 (110·1.15·0.92)", (110, 1.15, 0.92))
-        self.combo_dv_preset.addItem("明亮 DV (130·1.10·0.94)", (130, 1.10, 0.94))
-        self.combo_dv_preset.addItem("暗室 DV (95·1.15·0.90)", (95, 1.15, 0.90))
-        dv_l.addWidget(self.combo_dv_preset, 1)
-        dv_l.addWidget(QLabel("正文："))
-        self.spin_dv_nits = QSpinBox()
-        self.spin_dv_nits.setRange(60, 260)
-        self.spin_dv_nits.setValue(110)
-        self.spin_dv_nits.setSuffix(" nit")
-        self.spin_dv_nits.setFixedWidth(92)
-        dv_l.addWidget(self.spin_dv_nits)
-        dv_l.addWidget(QLabel("饱和度："))
-        self.spin_dv_sat = QDoubleSpinBox()
-        self.spin_dv_sat.setRange(0.70, 1.50)
-        self.spin_dv_sat.setSingleStep(0.01)
-        self.spin_dv_sat.setValue(1.15)
-        self.spin_dv_sat.setFixedWidth(74)
-        dv_l.addWidget(self.spin_dv_sat)
-        dv_l.addWidget(QLabel("中间调："))
-        self.spin_dv_mid = QDoubleSpinBox()
-        self.spin_dv_mid.setRange(0.80, 1.20)
-        self.spin_dv_mid.setSingleStep(0.01)
-        self.spin_dv_mid.setValue(0.92)
-        self.spin_dv_mid.setFixedWidth(74)
-        dv_l.addWidget(self.spin_dv_mid)
-        self.widget_dv_row.setVisible(False)
-        p0l.addWidget(self.widget_dv_row)
+        p0l.addStretch()
 
         self.stack_params.addWidget(p0)
 
@@ -865,23 +789,10 @@ class MainWindow(QMainWindow):
         r1_row.addWidget(self.slider_sdr_ref, 1)
         r1_row.addWidget(self.spin_sdr_ref)
         p2l.addLayout(r1_row)
-
-        adv2 = QHBoxLayout()
-        adv2.addWidget(QLabel("目标伽马："))
-        self.combo_out_gamma = QComboBox()
-        self.combo_out_gamma.addItem("2.4 (BT.1886 标准)", 2.4)
-        self.combo_out_gamma.addItem("2.2 (PC 常用)", 2.2)
-        adv2.addWidget(self.combo_out_gamma)
-        adv2.addSpacing(12)
-        self.chk_to_bt709 = QCheckBox("转回 BT.709 标准色域")
-        self.chk_to_bt709.setChecked(True)
-        adv2.addWidget(self.chk_to_bt709)
-        adv2.addStretch()
-        p2l.addLayout(adv2)
         p2l.addStretch()
         self.stack_params.addWidget(p2)
 
-        # Shared options row across all 3 modes
+        # Shared options row across all 3 modes + collapsible advanced toggle
         sep = QFrame()
         sep.setFrameShape(QFrame.Shape.HLine)
         sep.setStyleSheet("color: #30343F; background-color: #30343F; max-height: 1px;")
@@ -897,14 +808,180 @@ class MainWindow(QMainWindow):
         shared_row.addWidget(self.chk_pure_white)
         shared_row.addWidget(self.chk_fix_timing)
         shared_row.addStretch()
+        self.btn_toggle_adv = QPushButton("高级调色 ▼")
+        self.btn_toggle_adv.setObjectName("advToggleBtn")
+        self.btn_toggle_adv.setCheckable(True)
+        self.btn_toggle_adv.setChecked(False)
+        self.btn_toggle_adv.setToolTip("展开或收起 DV 双出、实机预设、饱和度、中间调、色域伽马与四色对照条")
+        shared_row.addWidget(self.btn_toggle_adv)
         vpa.addLayout(shared_row)
+
+        # Collapsible advanced calibration panel (collapsed by default)
+        self.panel_advanced = QFrame()
+        self.panel_advanced.setObjectName("advPanel")
+        self.panel_advanced.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.panel_advanced.setVisible(False)
+        adv_v = QVBoxLayout(self.panel_advanced)
+        adv_v.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        adv_v.setContentsMargins(8, 6, 8, 6)
+        adv_v.setSpacing(5)
+
+        # Advanced controls for SDR -> HDR
+        self.adv_s2h_wrap = QWidget()
+        self.adv_s2h_wrap.setObjectName("advWrap")
+        self.adv_s2h_wrap.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        adv_s2h_l = QVBoxLayout(self.adv_s2h_wrap)
+        adv_s2h_l.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        adv_s2h_l.setContentsMargins(0, 0, 0, 0)
+        adv_s2h_l.setSpacing(5)
+
+        spec_row = QHBoxLayout()
+        spec_row.setSpacing(6)
+        spec_row.addWidget(QLabel("规格："))
+        self.chk_out_hdr10 = QCheckBox("HDR10")
+        self.chk_out_hdr10.setChecked(True)
+        self.chk_out_dv = QCheckBox("Dolby Vision")
+        self.chk_out_dv.setChecked(False)
+        self.lbl_dual_badge = QLabel("×2")
+        self.lbl_dual_badge.setStyleSheet(
+            "color: #93C5FD; background-color: #1E3A5F; border: 1px solid #3B82F6;"
+            "border-radius: 9px; padding: 1px 6px; font-size: 8pt; font-weight: bold;"
+        )
+        self.lbl_dual_badge.setVisible(False)
+        spec_row.addWidget(self.chk_out_hdr10)
+        spec_row.addWidget(self.chk_out_dv)
+        spec_row.addWidget(self.lbl_dual_badge)
+        spec_row.addSpacing(4)
+        spec_row.addWidget(QLabel("预览："))
+        self.combo_preview_spec = QComboBox()
+        self.combo_preview_spec.addItem("HDR10", "hdr10")
+        self.combo_preview_spec.addItem("DV", "dv")
+        self.combo_preview_spec.setFixedWidth(92)
+        self.combo_preview_spec.setEnabled(False)
+        spec_row.addWidget(self.combo_preview_spec)
+        spec_row.addSpacing(4)
+        spec_row.addWidget(QLabel("预设："))
+        self.combo_hdr_preset = QComboBox()
+        self.combo_hdr_preset.addItem("智能推荐 · ITU 203 nits (透亮)", (203.0, 1.00, 1.00, "dlg"))
+        self.combo_hdr_preset.addItem("OPPO 203 HDR10 (180·1.05·0.96)", (180.0, 1.05, 0.96, "dlg"))
+        self.combo_hdr_preset.addItem("影院暗室柔和 (150·1.00·1.00)", (150.0, 1.00, 1.00, "dlg"))
+        self.combo_hdr_preset.addItem("OPPO 203 DV (110·1.15·0.92)", (110.0, 1.15, 0.92, "dlg"))
+        self.combo_hdr_preset.addItem("纯白满幅 203 nits (Peak=203)", (203.0, 1.00, 1.00, "peak"))
+        self.combo_hdr_preset.setMinimumWidth(140)
+        self.combo_hdr_preset.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        spec_row.addWidget(self.combo_hdr_preset, 1)
+        adv_s2h_l.addLayout(spec_row)
+
+        adv0 = QHBoxLayout()
+        adv0.setSpacing(5)
+        adv0.addWidget(QLabel("饱和度："))
+        self.spin_sat = QDoubleSpinBox()
+        self.spin_sat.setRange(0.70, 1.50)
+        self.spin_sat.setSingleStep(0.01)
+        self.spin_sat.setValue(1.00)
+        self.spin_sat.setFixedWidth(74)
+        adv0.addWidget(self.spin_sat)
+        adv0.addSpacing(4)
+        adv0.addWidget(QLabel("中间调："))
+        self.spin_mid = QDoubleSpinBox()
+        self.spin_mid.setRange(0.80, 1.20)
+        self.spin_mid.setSingleStep(0.01)
+        self.spin_mid.setValue(1.00)
+        self.spin_mid.setFixedWidth(74)
+        adv0.addWidget(self.spin_mid)
+        adv0.addSpacing(4)
+        adv0.addWidget(QLabel("伽马："))
+        self.combo_in_gamma = QComboBox()
+        self.combo_in_gamma.addItem("2.4 (BT.1886)", 2.4)
+        self.combo_in_gamma.addItem("2.2 (常用)", 2.2)
+        self.combo_in_gamma.setMinimumWidth(112)
+        adv0.addWidget(self.combo_in_gamma)
+        adv0.addSpacing(4)
+        adv0.addWidget(QLabel("色域："))
+        self.combo_in_matrix = QComboBox()
+        self.combo_in_matrix.addItem("BT.709", "bt709")
+        self.combo_in_matrix.addItem("BT.601", "bt601")
+        self.combo_in_matrix.setMinimumWidth(78)
+        adv0.addWidget(self.combo_in_matrix)
+        adv0.addSpacing(4)
+        self.chk_to_bt2020 = QCheckBox("BT.2020")
+        self.chk_to_bt2020.setChecked(True)
+        adv0.addWidget(self.chk_to_bt2020)
+        adv0.addStretch()
+        adv_s2h_l.addLayout(adv0)
+
+        # Collapsible DV secondary calibration row (shown when Dolby Vision is checked)
+        self.widget_dv_row = QWidget()
+        self.widget_dv_row.setObjectName("advWrap")
+        self.widget_dv_row.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        dv_l = QHBoxLayout(self.widget_dv_row)
+        dv_l.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        dv_l.setContentsMargins(0, 1, 0, 0)
+        dv_l.setSpacing(5)
+        lbl_dv = QLabel("DV 标定：")
+        lbl_dv.setStyleSheet("color: #60A5FA; font-weight: bold;")
+        dv_l.addWidget(lbl_dv)
+        self.combo_dv_preset = QComboBox()
+        self.combo_dv_preset.addItem("OPPO 203 DV (110·1.15·0.92)", (110, 1.15, 0.92))
+        self.combo_dv_preset.addItem("明亮 DV (130·1.10·0.94)", (130, 1.10, 0.94))
+        self.combo_dv_preset.addItem("暗室 DV (95·1.15·0.90)", (95, 1.15, 0.90))
+        self.combo_dv_preset.setMinimumWidth(140)
+        self.combo_dv_preset.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        dv_l.addWidget(self.combo_dv_preset, 1)
+        dv_l.addWidget(QLabel("正文："))
+        self.spin_dv_nits = QSpinBox()
+        self.spin_dv_nits.setRange(60, 260)
+        self.spin_dv_nits.setValue(110)
+        self.spin_dv_nits.setSuffix(" nit")
+        self.spin_dv_nits.setFixedWidth(84)
+        dv_l.addWidget(self.spin_dv_nits)
+        dv_l.addWidget(QLabel("饱和度："))
+        self.spin_dv_sat = QDoubleSpinBox()
+        self.spin_dv_sat.setRange(0.70, 1.50)
+        self.spin_dv_sat.setSingleStep(0.01)
+        self.spin_dv_sat.setValue(1.15)
+        self.spin_dv_sat.setFixedWidth(68)
+        dv_l.addWidget(self.spin_dv_sat)
+        dv_l.addWidget(QLabel("中间调："))
+        self.spin_dv_mid = QDoubleSpinBox()
+        self.spin_dv_mid.setRange(0.80, 1.20)
+        self.spin_dv_mid.setSingleStep(0.01)
+        self.spin_dv_mid.setValue(0.92)
+        self.spin_dv_mid.setFixedWidth(68)
+        dv_l.addWidget(self.spin_dv_mid)
+        self.widget_dv_row.setVisible(False)
+        adv_s2h_l.addWidget(self.widget_dv_row)
+
+        adv_v.addWidget(self.adv_s2h_wrap)
+
+        # Advanced controls for HDR -> SDR
+        self.adv_h2s_wrap = QWidget()
+        self.adv_h2s_wrap.setObjectName("advWrap")
+        self.adv_h2s_wrap.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        adv2 = QHBoxLayout(self.adv_h2s_wrap)
+        adv2.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        adv2.setContentsMargins(0, 0, 0, 0)
+        adv2.addWidget(QLabel("目标伽马："))
+        self.combo_out_gamma = QComboBox()
+        self.combo_out_gamma.addItem("2.4 (BT.1886 标准)", 2.4)
+        self.combo_out_gamma.addItem("2.2 (PC 常用)", 2.2)
+        adv2.addWidget(self.combo_out_gamma)
+        adv2.addSpacing(12)
+        self.chk_to_bt709 = QCheckBox("转回 BT.709 标准色域")
+        self.chk_to_bt709.setChecked(True)
+        adv2.addWidget(self.chk_to_bt709)
+        adv2.addStretch()
+        self.adv_h2s_wrap.setVisible(False)
+        adv_v.addWidget(self.adv_h2s_wrap)
 
         # Live 4-color calibration swatch bars (White / Yellow / Blue / Gray)
         self.swatch_hdr = CalibrationSwatchRow("HDR10")
         self.swatch_dv = CalibrationSwatchRow("DV")
         self.swatch_dv.setVisible(False)
-        vpa.addWidget(self.swatch_hdr)
-        vpa.addWidget(self.swatch_dv)
+        adv_v.addWidget(self.swatch_hdr)
+        adv_v.addWidget(self.swatch_dv)
+
+        vpa.addWidget(self.panel_advanced)
 
         right.addWidget(gb_params)
 
@@ -982,9 +1059,10 @@ class MainWindow(QMainWindow):
         self.combo_out_gamma.currentIndexChanged.connect(self._on_params_changed)
         self.chk_to_bt709.toggled.connect(self._on_params_changed)
 
-        # Shared checkboxes across all 3 mode panels
+        # Shared checkboxes across all 3 mode panels & advanced panel toggle
         self.chk_pure_white.toggled.connect(self._on_pure_white_toggled)
         self.chk_fix_timing.toggled.connect(self._on_fix_timing_toggled)
+        self.btn_toggle_adv.toggled.connect(self._on_toggle_advanced)
 
         self.btn_convert.clicked.connect(self._on_start_convert)
         self.btn_open_out.clicked.connect(self._on_open_out)
@@ -1169,6 +1247,8 @@ class MainWindow(QMainWindow):
         self.chk_fix_timing.blockSignals(True)
         self.chk_fix_timing.setChecked(a.recommend_fix_timing)
         self.chk_fix_timing.blockSignals(False)
+        self._update_adv_panel_visibility()
+        self._update_adv_toggle_label()
         self._update_suffix_auto()
         self._refresh_preview()
 
@@ -1253,6 +1333,7 @@ class MainWindow(QMainWindow):
             self.combo_preview_spec.blockSignals(True)
             self.combo_preview_spec.setCurrentIndex(1 if d else 0)
             self.combo_preview_spec.blockSignals(False)
+        self._update_adv_toggle_label()
         self._update_suffix_auto()
         self._refresh_swatches()
         self._refresh_preview()
@@ -1266,6 +1347,7 @@ class MainWindow(QMainWindow):
         self.spin_sat.setValue(sat)
         self.spin_mid.setValue(mid)
         self._updating_links = False
+        self._update_adv_toggle_label()
         if kind == "peak":
             self._set_peak(int(round(val)))
         else:
@@ -1281,21 +1363,66 @@ class MainWindow(QMainWindow):
         self.spin_dv_sat.setValue(float(sat))
         self.spin_dv_mid.setValue(float(mid))
         self._updating_links = False
+        self._update_adv_toggle_label()
         self._refresh_swatches()
         self._refresh_preview()
 
     def _on_dv_params_changed(self) -> None:
         if self._updating_links:
             return
+        self._update_adv_toggle_label()
         self._update_suffix_auto()
         self._refresh_swatches()
         self._refresh_preview()
 
     def _on_mode_changed(self, idx: int) -> None:
         self.stack_params.setCurrentIndex(idx)
+        self._update_adv_panel_visibility()
+        self._update_adv_toggle_label()
         self._update_suffix_auto()
         self._refresh_swatches()
         self._refresh_preview()
+
+    def _on_toggle_advanced(self, expanded: bool) -> None:
+        self.panel_advanced.setVisible(expanded)
+        self._update_adv_panel_visibility()
+        self._update_adv_toggle_label()
+
+    def _update_adv_panel_visibility(self) -> None:
+        mode = self._current_mode()
+        self.adv_s2h_wrap.setVisible(mode == "sdr_to_hdr")
+        self.adv_h2s_wrap.setVisible(mode == "hdr_to_sdr")
+        self._refresh_swatches()
+
+    def _has_custom_advanced_settings(self) -> bool:
+        mode = self._current_mode()
+        if mode == "sdr_to_hdr":
+            if self.chk_out_dv.isChecked() or not self.chk_out_hdr10.isChecked():
+                return True
+            if abs(float(self.spin_sat.value()) - 1.0) > 1e-3:
+                return True
+            if abs(float(self.spin_mid.value()) - 1.0) > 1e-3:
+                return True
+            if abs(float(self.combo_in_gamma.currentData() or 2.4) - 2.4) > 1e-3:
+                return True
+            if str(self.combo_in_matrix.currentData() or "bt709") != "bt709":
+                return True
+            if not self.chk_to_bt2020.isChecked():
+                return True
+        elif mode == "hdr_to_sdr":
+            if abs(float(self.combo_out_gamma.currentData() or 2.4) - 2.4) > 1e-3:
+                return True
+            if not self.chk_to_bt709.isChecked():
+                return True
+        return False
+
+    def _update_adv_toggle_label(self) -> None:
+        if self.btn_toggle_adv.isChecked():
+            self.btn_toggle_adv.setText("收起高级 ▲")
+        elif self._has_custom_advanced_settings():
+            self.btn_toggle_adv.setText("高级调色 (已定制) ▼")
+        else:
+            self.btn_toggle_adv.setText("高级调色 ▼")
 
     def _on_pure_white_toggled(self, checked: bool) -> None:
         self._update_suffix_auto()
@@ -1418,6 +1545,7 @@ class MainWindow(QMainWindow):
         if self._updating_links:
             return
         self._sync_dlg_from_peak()
+        self._update_adv_toggle_label()
         self._update_suffix_auto()
         self._refresh_swatches()
         self._refresh_preview()
@@ -1706,9 +1834,11 @@ def main() -> int:
         analysis = core.analyze_sup_file(sup_path, max_samples=10)
         win._analyses[os.path.normpath(sup_path)] = analysis
         win._show_analysis(analysis)
-        # Pick first representative frame, apply recommended settings, and enable DV dual preview for screenshot
+        # Pick first representative frame and apply recommended settings
         win._on_apply_recommended()
-        win.chk_out_dv.setChecked(True)
+        if "--expand-adv" in args:
+            win.btn_toggle_adv.setChecked(True)
+            win.chk_out_dv.setChecked(True)
         win._refresh_swatches()
         win._refresh_preview()
         for _ in range(10):
