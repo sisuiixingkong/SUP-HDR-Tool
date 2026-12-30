@@ -12,7 +12,7 @@
 - **Oklab 保色相色域映射（HDR → SDR）**：超亮高光或 BT.2020 广色域彩色字幕转回 BT.709 SDR 时，在 Oklab 空间严格保持色相不偏色。
 - **实时双画面对比预览**：自动抽样片头特效 + 正片对话共 10 帧，左侧显示原字幕，右侧按 `203 nits` 桌面参考白模拟转换后效果，并实时显示主亮度 / 最高亮度与评级。
 - **三种调色模式**
-  - **SDR → HDR（推荐）**：灰阶最平滑，支持 `智能推荐 (正文 203 nits · 透亮)`、`柔和护眼 (正文 150 nits)`、`标准纯白稿 (Peak 203 nits)`、`高光通透 (Peak 600 nits)` 预设，峰值亮度与目标正文亮度双向联动。
+  - **SDR → HDR（推荐）**：灰阶最平滑，支持 **HDR10 + Dolby Vision（DV）一键双出**（×2 批量同时生成两份），内置 `智能推荐 (203 nits)`、`OPPO 203 HDR10 (180 · 1.05 · 0.96)`、`OPPO 203 DV (110 · 1.15 · 0.92)`、`暗室柔和 (150 nits)` 等标定预设，支持**饱和度补偿**与**中间调微调**，并配有 **`白 / 黄 / 蓝 / 灰` 四色实时标定对照条**与 `PQ / Y` 数值读数。
   - **HDR 亮度微调**：直接按倍率（`0.30× ~ 4.00×`）或目标正文 `nits` 无损拉亮 / 压暗已有 HDR `.sup`。
   - **HDR → SDR 还原**：将 PQ / BT.2020 HDR `.sup` 精确转换回标准 BT.709 SDR `.sup`。
 - **可选「近灰锁定纯白」**：一键去除部分压制稿灰白字上的轻微偏绿/偏色。
@@ -32,7 +32,7 @@ HDR 微调  ：Y'CbCr(2020)    → PQ⁻¹  → ×Gain(nits) → PQ(ST.2084) →
 
 ## 下载与使用（Windows）
 
-1. 前往 [**Releases**](https://github.com/sisuiixingkong/SUP-HDR-Tool/releases) 下载 `SUP-HDR-Tool-v1.2.0-Windows-x64.zip`。
+1. 前往 [**Releases**](https://github.com/sisuiixingkong/SUP-HDR-Tool/releases) 下载 `SUP-HDR-Tool-v1.3.0-Windows-x64.zip`。
 2. 解压到任意文件夹，双击运行 `SUP字幕HDR调色工具.exe`（无需安装 Python）。
 3. 拖入 `.sup` 字幕 → 点击 **「一键应用智能推荐参数」** → 查看右侧实时预览 → 点击 **「开始批量转换」**。
 

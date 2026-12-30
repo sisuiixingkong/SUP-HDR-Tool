@@ -70,6 +70,9 @@ class ConvertConfig:
     neutral_snap_tol: int = 0       # 0 = off; 5 = snap near-neutral grays to pure neutral (Cr=Cb=128)
     fix_frame_timing: bool = False  # Snap drifted PTS/DTS to exact frame grid minus pad to prevent MKV 1ms stutter
     timing_pad_ms: float = 1.0
+    saturation_boost: float = 1.0   # Luminance-preserving chroma multiplier (e.g. 1.05 HDR10 / 1.15 DV)
+    midtone_gamma_scale: float = 1.0  # Midtone gamma factor (e.g. 0.96 HDR10 / 0.92 DV)
+    output_tag: str = ""            # Optional filename tag e.g. "HDR10" or "DV"
 
 
 @dataclasses.dataclass
@@ -302,6 +305,25 @@ def target_dialogue_for_peak(typical_y: int, peak_nits: float, gamma: float = 2.
     return sdr_y_to_linear_fraction(typical_y, gamma) * peak_nits
 
 
+def nits_to_pq_and_y(nits: float) -> Tuple[int, int]:
+    """Return (pq_full_0_255, y_limited_16_235) for an absolute luminance in nits."""
+    sig = pq_oetf_from_nits(nits)
+    return (_clamp_int(sig * 255.0, 0, 255), _clamp_int(16.0 + 219.0 * sig, 16, 235))
+
+
+def _apply_sat_boost(rl: float, gl: float, bl: float, sat: float, kr: float, kb: float) -> Tuple[float, float, float]:
+    """Luminance-preserving linear chroma scaling. Neutral grays remain strictly invariant."""
+    if abs(sat - 1.0) <= 1e-6:
+        return (rl, gl, bl)
+    kg = 1.0 - kr - kb
+    y_lin = kr * rl + kg * gl + kb * bl
+    return (
+        max(0.0, y_lin + (rl - y_lin) * sat),
+        max(0.0, y_lin + (gl - y_lin) * sat),
+        max(0.0, y_lin + (bl - y_lin) * sat),
+    )
+
+
 def convert_color_entry(y: int, cr: int, cb: int, cfg: ConvertConfig) -> Tuple[int, int, int]:
     """Convert a single (Y, Cr, Cb) palette color according to `cfg`."""
     tol = cfg.neutral_snap_tol
@@ -311,11 +333,16 @@ def convert_color_entry(y: int, cr: int, cb: int, cfg: ConvertConfig) -> Tuple[i
 
     if cfg.mode == "sdr_to_hdr":
         r, g, b = ycbcr_to_rgb(y, cr, cb, cfg.input_matrix)
-        gm = cfg.input_gamma
+        eff_g = _clamp(cfg.input_gamma * cfg.midtone_gamma_scale, 1.0, 4.0)
         peak = _clamp(cfg.peak_nits, 10.0, 10000.0)
-        rl = (r ** gm) * peak
-        gl = (g ** gm) * peak
-        bl = (b ** gm) * peak
+        rl = r ** eff_g
+        gl = g ** eff_g
+        bl = b ** eff_g
+        kr, kb = _MATRICES.get(cfg.input_matrix, _MATRICES["bt709"])
+        rl, gl, bl = _apply_sat_boost(rl, gl, bl, cfg.saturation_boost, kr, kb)
+        rl *= peak
+        gl *= peak
+        bl *= peak
         if cfg.convert_to_bt2020:
             rl, gl, bl = bt709_to_bt2020_linear(rl, gl, bl)
         rp = pq_oetf_from_nits(rl)
@@ -329,6 +356,13 @@ def convert_color_entry(y: int, cr: int, cb: int, cfg: ConvertConfig) -> Tuple[i
         rl = _clamp(pq_eotf_nits(r) * gain, 0.0, 10000.0)
         gl = _clamp(pq_eotf_nits(g) * gain, 0.0, 10000.0)
         bl = _clamp(pq_eotf_nits(b) * gain, 0.0, 10000.0)
+        mid_g = cfg.midtone_gamma_scale
+        if abs(mid_g - 1.0) > 1e-6:
+            ref = 203.0
+            rl = _clamp(ref * ((rl / ref) ** mid_g), 0.0, 10000.0) if rl > 0.0 else 0.0
+            gl = _clamp(ref * ((gl / ref) ** mid_g), 0.0, 10000.0) if gl > 0.0 else 0.0
+            bl = _clamp(ref * ((bl / ref) ** mid_g), 0.0, 10000.0) if bl > 0.0 else 0.0
+        rl, gl, bl = _apply_sat_boost(rl, gl, bl, cfg.saturation_boost, 0.2627, 0.0593)
         return rgb_to_ycbcr(
             pq_oetf_from_nits(rl),
             pq_oetf_from_nits(gl),
@@ -354,6 +388,51 @@ def convert_color_entry(y: int, cr: int, cb: int, cfg: ConvertConfig) -> Tuple[i
         return rgb_to_ycbcr(rs, gs, bs, "bt709")
 
     raise ValueError(f"Unknown mode: {cfg.mode}")
+
+
+def compute_calibration_swatches(
+    cfg: ConvertConfig,
+    typical_y: int = 235,
+    preview_white_nits: float = 203.0,
+) -> Tuple[List[Tuple[Tuple[int, int, int], Tuple[int, int, int]]], int, int]:
+    """Compute 4 split-pill swatches (White, Yellow, Blue, Gray) for live calibration UI.
+
+    Returns ([(conv_rgb8, orig_rgb8), ...], white_pq_full, white_y_limited).
+    """
+    wy = max(120, min(235, int(typical_y)))
+    gy = max(60, min(140, int(round(16 + (wy - 16) * 0.42))))
+    samples = [
+        (wy, 128, 128),   # White (dialogue body white)
+        (200, 140, 85),   # Warm yellow highlight
+        (130, 102, 200),  # Sky blue
+        (gy, 128, 128),   # Soft gray
+    ]
+    out: List[Tuple[Tuple[int, int, int], Tuple[int, int, int]]] = []
+    white_y_lim = 141
+    white_pq_full = 145
+    is_hdr_out = output_is_hdr(cfg)
+
+    for idx, (y, cr, cb) in enumerate(samples):
+        # Original SDR swatch color
+        ro, go, bo = ycbcr_to_rgb(y, cr, cb, cfg.input_matrix if cfg.mode == "sdr_to_hdr" else "bt709")
+        orig_rgb = (_clamp_int(ro * 255.0, 0, 255), _clamp_int(go * 255.0, 0, 255), _clamp_int(bo * 255.0, 0, 255))
+
+        ny, ncr, ncb = convert_color_entry(y, cr, cb, cfg)
+        if idx == 0:
+            white_y_lim = ny
+            white_pq_full = _clamp_int(((ny - 16.0) / 219.0) * 255.0, 0, 255)
+        if is_hdr_out:
+            rp, gp, bp = ycbcr_to_rgb(ny, ncr, ncb, "bt2020" if cfg.convert_to_bt2020 else cfg.input_matrix)
+            rl, gl, bl = pq_eotf_nits(rp), pq_eotf_nits(gp), pq_eotf_nits(bp)
+            r7, g7, b7 = bt2020_to_bt709_linear(rl, gl, bl)
+            rd = _display_tonemap_linear(r7 / preview_white_nits) ** (1.0 / 2.2)
+            gd = _display_tonemap_linear(g7 / preview_white_nits) ** (1.0 / 2.2)
+            bd = _display_tonemap_linear(b7 / preview_white_nits) ** (1.0 / 2.2)
+        else:
+            rd, gd, bd = ycbcr_to_rgb(ny, ncr, ncb, "bt709")
+        conv_rgb = (_clamp_int(rd * 255.0, 0, 255), _clamp_int(gd * 255.0, 0, 255), _clamp_int(bd * 255.0, 0, 255))
+        out.append((conv_rgb, orig_rgb))
+    return (out, white_pq_full, white_y_lim)
 
 
 def convert_palette(
@@ -392,15 +471,20 @@ def suggest_suffix(cfg: ConvertConfig) -> str:
     timing_only = (
         cfg.mode == "hdr_adjust"
         and abs(cfg.hdr_gain - 1.0) < 1e-6
+        and abs(cfg.saturation_boost - 1.0) < 1e-6
+        and abs(cfg.midtone_gamma_scale - 1.0) < 1e-6
         and cfg.neutral_snap_tol == 0
         and cfg.fix_frame_timing
     )
     if timing_only:
         return ".sync"
+    tag = cfg.output_tag.strip()
     if cfg.mode == "sdr_to_hdr":
-        parts = [f"HDR_{int(round(cfg.peak_nits))}nit"]
+        prefix = tag if tag else "HDR"
+        parts = [f"{prefix}_{int(round(cfg.peak_nits))}nit"]
     elif cfg.mode == "hdr_adjust":
-        parts = [f"HDR_x{cfg.hdr_gain:.2f}"]
+        prefix = tag if tag else "HDR"
+        parts = [f"{prefix}_x{cfg.hdr_gain:.2f}"]
     else:
         parts = [f"SDR_{int(round(cfg.sdr_ref_nits))}nit"]
     if cfg.neutral_snap_tol > 0:
@@ -1184,6 +1268,8 @@ def convert_sup_file(
     skip_color = (
         cfg.mode == "hdr_adjust"
         and abs(cfg.hdr_gain - 1.0) < 1e-6
+        and abs(cfg.saturation_boost - 1.0) < 1e-6
+        and abs(cfg.midtone_gamma_scale - 1.0) < 1e-6
         and cfg.neutral_snap_tol == 0
     )
 

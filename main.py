@@ -15,8 +15,21 @@ import sys
 import time
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import QThread, Qt, Signal
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFont, QFontDatabase, QIcon, QImage, QPalette, QPixmap
+from PySide6.QtCore import QRectF, QThread, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QDragEnterEvent,
+    QDropEvent,
+    QFont,
+    QFontDatabase,
+    QIcon,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -45,7 +58,7 @@ from PySide6.QtWidgets import (
 
 import pgs_hdr_core as core
 
-APP_TITLE = "SUP 字幕 HDR 调色工具 v1.2"
+APP_TITLE = "SUP 字幕 HDR 调色工具 v1.3"
 
 
 def _resource_path(rel_path: str) -> str:
@@ -264,14 +277,88 @@ class AnalyzeWorker(QThread):
             self.failed.emit(self.path, str(exc))
 
 
+class CalibrationSwatchRow(QWidget):
+    """4-color split-pill calibration swatch bar (White, Yellow, Blue, Gray)."""
+
+    def __init__(self, row_label: str = "HDR10", parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._label = row_label
+        self._swatches: List[tuple[tuple[int, int, int], tuple[int, int, int]]] = []
+        self._pq = 148
+        self._y = 143
+        self.setFixedHeight(26)
+
+    def set_data(
+        self,
+        row_label: str,
+        swatches: List[tuple[tuple[int, int, int], tuple[int, int, int]]],
+        pq_val: int,
+        y_val: int,
+    ) -> None:
+        self._label = row_label
+        self._swatches = swatches
+        self._pq = pq_val
+        self._y = y_val
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w = float(self.width())
+        h = float(self.height())
+
+        # Left label
+        label_w = 54.0
+        p.setPen(QColor("#9CA3AF"))
+        f = QFont("Microsoft YaHei UI", 8)
+        f.setBold(True)
+        p.setFont(f)
+        p.drawText(QRectF(0, 0, label_w, h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._label)
+
+        # Right PQ / Y readout
+        readout_w = 104.0
+        f_mono = QFont("Consolas", 8)
+        p.setFont(f_mono)
+        p.setPen(QColor("#CBD5E1"))
+        p.drawText(
+            QRectF(w - readout_w, 0, readout_w, h),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+            f"PQ {self._pq:3d} · Y {self._y:3d}",
+        )
+
+        # 4 split pills between label and readout
+        area_x = label_w + 6.0
+        area_w = max(80.0, w - label_w - readout_w - 14.0)
+        gap = 8.0
+        pill_w = (area_w - 3.0 * gap) / 4.0
+        pill_h = 14.0
+        pill_y = (h - pill_h) * 0.5
+        rad = pill_h * 0.5
+
+        for idx, pair in enumerate(self._swatches[:4]):
+            conv_rgb, orig_rgb = pair
+            px = area_x + idx * (pill_w + gap)
+            rect = QRectF(px, pill_y, pill_w, pill_h)
+            clip_path = QPainterPath()
+            clip_path.addRoundedRect(rect, rad, rad)
+            p.save()
+            p.setClipPath(clip_path)
+            p.fillRect(QRectF(px, pill_y, pill_w * 0.5, pill_h), QColor(*conv_rgb))
+            p.fillRect(QRectF(px + pill_w * 0.5, pill_y, pill_w * 0.5, pill_h), QColor(*orig_rgb))
+            p.restore()
+            p.setPen(QPen(QColor("#475569"), 1.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(rect, rad, rad)
+        p.end()
+
+
 class ConvertWorker(QThread):
     progress = Signal(int, str)          # overall percent (0..100), status text
     finished_all = Signal(list, list)    # successes, errors
 
-    def __init__(self, jobs: List[tuple[str, str]], cfg: core.ConvertConfig):
+    def __init__(self, jobs: List[tuple[str, str, core.ConvertConfig]]):
         super().__init__()
         self.jobs = jobs
-        self.cfg = cfg
         self._cancel = False
 
     def cancel(self) -> None:
@@ -281,10 +368,10 @@ class ConvertWorker(QThread):
         successes = []
         errors = []
         total_jobs = len(self.jobs)
-        for idx, (src, dst) in enumerate(self.jobs):
+        for idx, (src, dst, cfg) in enumerate(self.jobs):
             if self._cancel:
                 break
-            name = os.path.basename(src)
+            name = os.path.basename(dst)
             t0 = time.perf_counter()
 
             def _cb(done: int, tot: int) -> None:
@@ -296,7 +383,7 @@ class ConvertWorker(QThread):
                 res = core.convert_sup_file(
                     src,
                     dst,
-                    self.cfg,
+                    cfg,
                     progress_cb=_cb,
                     cancel_check=lambda: self._cancel,
                 )
@@ -312,8 +399,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(APP_TITLE)
         self.setAcceptDrops(True)
-        self.resize(1200, 770)
-        self.setMinimumSize(1080, 700)
+        self.resize(1220, 835)
+        self.setMinimumSize(1080, 745)
 
         self._files: List[str] = []
         self._analyses: Dict[str, core.SupAnalysis] = {}
@@ -560,23 +647,46 @@ class MainWindow(QMainWindow):
         self.stack_params = QStackedWidget()
         vpa.addWidget(self.stack_params)
 
-        # Page 0: SDR -> HDR
+        # Page 0: SDR -> HDR (with HDR10 + Dolby Vision dual-output calibration)
         p0 = QWidget()
         p0l = QVBoxLayout(p0)
         p0l.setContentsMargins(0, 4, 0, 0)
-        p0l.setSpacing(8)
+        p0l.setSpacing(7)
 
-        preset_row = QHBoxLayout()
-        preset_row.addWidget(QLabel("快捷预设："))
-        self.btn_preset_smart = QPushButton("智能推荐 (正文203nit · 透亮)")
-        self.btn_preset_soft = QPushButton("柔和护眼 (正文150nit · 暗室)")
-        self.btn_preset_std = QPushButton("标准纯白稿 (Peak 203nit)")
-        self.btn_preset_bright = QPushButton("高光通透 (Peak 600nit)")
-        for b in (self.btn_preset_smart, self.btn_preset_soft, self.btn_preset_std, self.btn_preset_bright):
-            b.setObjectName("presetBtn")
-            preset_row.addWidget(b)
-        preset_row.addStretch()
-        p0l.addLayout(preset_row)
+        spec_row = QHBoxLayout()
+        spec_row.setSpacing(8)
+        spec_row.addWidget(QLabel("输出规格："))
+        self.chk_out_hdr10 = QCheckBox("HDR10")
+        self.chk_out_hdr10.setChecked(True)
+        self.chk_out_dv = QCheckBox("Dolby Vision (DV)")
+        self.chk_out_dv.setChecked(False)
+        self.lbl_dual_badge = QLabel("×2")
+        self.lbl_dual_badge.setStyleSheet(
+            "color: #93C5FD; background-color: #1E3A5F; border: 1px solid #3B82F6;"
+            "border-radius: 9px; padding: 1px 7px; font-size: 8pt; font-weight: bold;"
+        )
+        self.lbl_dual_badge.setVisible(False)
+        spec_row.addWidget(self.chk_out_hdr10)
+        spec_row.addWidget(self.chk_out_dv)
+        spec_row.addWidget(self.lbl_dual_badge)
+        spec_row.addSpacing(8)
+        spec_row.addWidget(QLabel("预览："))
+        self.combo_preview_spec = QComboBox()
+        self.combo_preview_spec.addItem("HDR10", "hdr10")
+        self.combo_preview_spec.addItem("DV", "dv")
+        self.combo_preview_spec.setFixedWidth(98)
+        self.combo_preview_spec.setEnabled(False)
+        spec_row.addWidget(self.combo_preview_spec)
+        spec_row.addSpacing(8)
+        spec_row.addWidget(QLabel("标定预设："))
+        self.combo_hdr_preset = QComboBox()
+        self.combo_hdr_preset.addItem("智能推荐 · ITU 203 nits (透亮)", (203.0, 1.00, 1.00, "dlg"))
+        self.combo_hdr_preset.addItem("OPPO 203 HDR10 标准 (180·1.05·0.96)", (180.0, 1.05, 0.96, "dlg"))
+        self.combo_hdr_preset.addItem("影院暗室柔和 (150·1.00·1.00)", (150.0, 1.00, 1.00, "dlg"))
+        self.combo_hdr_preset.addItem("OPPO 203 DV 标准 (110·1.15·0.92)", (110.0, 1.15, 0.92, "dlg"))
+        self.combo_hdr_preset.addItem("纯白满幅 203 nits (Peak=203)", (203.0, 1.00, 1.00, "peak"))
+        spec_row.addWidget(self.combo_hdr_preset, 1)
+        p0l.addLayout(spec_row)
 
         # Peak nits slider
         s1_row = QHBoxLayout()
@@ -614,25 +724,79 @@ class MainWindow(QMainWindow):
 
         adv0 = QHBoxLayout()
         adv0.setSpacing(6)
+        adv0.addWidget(QLabel("饱和度："))
+        self.spin_sat = QDoubleSpinBox()
+        self.spin_sat.setRange(0.70, 1.50)
+        self.spin_sat.setSingleStep(0.01)
+        self.spin_sat.setValue(1.00)
+        self.spin_sat.setFixedWidth(78)
+        adv0.addWidget(self.spin_sat)
+        adv0.addSpacing(6)
+        adv0.addWidget(QLabel("中间调："))
+        self.spin_mid = QDoubleSpinBox()
+        self.spin_mid.setRange(0.80, 1.20)
+        self.spin_mid.setSingleStep(0.01)
+        self.spin_mid.setValue(1.00)
+        self.spin_mid.setFixedWidth(78)
+        adv0.addWidget(self.spin_mid)
+        adv0.addSpacing(6)
         adv0.addWidget(QLabel("伽马："))
         self.combo_in_gamma = QComboBox()
         self.combo_in_gamma.addItem("2.4 (BT.1886)", 2.4)
         self.combo_in_gamma.addItem("2.2 (常用)", 2.2)
-        self.combo_in_gamma.setMinimumWidth(122)
+        self.combo_in_gamma.setMinimumWidth(116)
         adv0.addWidget(self.combo_in_gamma)
-        adv0.addSpacing(8)
+        adv0.addSpacing(6)
         adv0.addWidget(QLabel("色域："))
         self.combo_in_matrix = QComboBox()
         self.combo_in_matrix.addItem("BT.709", "bt709")
         self.combo_in_matrix.addItem("BT.601", "bt601")
-        self.combo_in_matrix.setMinimumWidth(86)
+        self.combo_in_matrix.setMinimumWidth(80)
         adv0.addWidget(self.combo_in_matrix)
-        adv0.addSpacing(12)
-        self.chk_to_bt2020 = QCheckBox("转 BT.2020 广色域")
+        adv0.addSpacing(6)
+        self.chk_to_bt2020 = QCheckBox("BT.2020")
         self.chk_to_bt2020.setChecked(True)
         adv0.addWidget(self.chk_to_bt2020)
         adv0.addStretch()
         p0l.addLayout(adv0)
+
+        # Collapsible DV secondary calibration row (shown when Dolby Vision is checked)
+        self.widget_dv_row = QWidget()
+        dv_l = QHBoxLayout(self.widget_dv_row)
+        dv_l.setContentsMargins(0, 2, 0, 0)
+        dv_l.setSpacing(6)
+        lbl_dv = QLabel("DV 标定：")
+        lbl_dv.setStyleSheet("color: #60A5FA; font-weight: bold;")
+        dv_l.addWidget(lbl_dv)
+        self.combo_dv_preset = QComboBox()
+        self.combo_dv_preset.addItem("OPPO 203 DV 标准 (110·1.15·0.92)", (110, 1.15, 0.92))
+        self.combo_dv_preset.addItem("明亮 DV (130·1.10·0.94)", (130, 1.10, 0.94))
+        self.combo_dv_preset.addItem("暗室 DV (95·1.15·0.90)", (95, 1.15, 0.90))
+        dv_l.addWidget(self.combo_dv_preset, 1)
+        dv_l.addWidget(QLabel("正文："))
+        self.spin_dv_nits = QSpinBox()
+        self.spin_dv_nits.setRange(60, 260)
+        self.spin_dv_nits.setValue(110)
+        self.spin_dv_nits.setSuffix(" nit")
+        self.spin_dv_nits.setFixedWidth(92)
+        dv_l.addWidget(self.spin_dv_nits)
+        dv_l.addWidget(QLabel("饱和度："))
+        self.spin_dv_sat = QDoubleSpinBox()
+        self.spin_dv_sat.setRange(0.70, 1.50)
+        self.spin_dv_sat.setSingleStep(0.01)
+        self.spin_dv_sat.setValue(1.15)
+        self.spin_dv_sat.setFixedWidth(74)
+        dv_l.addWidget(self.spin_dv_sat)
+        dv_l.addWidget(QLabel("中间调："))
+        self.spin_dv_mid = QDoubleSpinBox()
+        self.spin_dv_mid.setRange(0.80, 1.20)
+        self.spin_dv_mid.setSingleStep(0.01)
+        self.spin_dv_mid.setValue(0.92)
+        self.spin_dv_mid.setFixedWidth(74)
+        dv_l.addWidget(self.spin_dv_mid)
+        self.widget_dv_row.setVisible(False)
+        p0l.addWidget(self.widget_dv_row)
+
         self.stack_params.addWidget(p0)
 
         # Page 1: HDR Adjust
@@ -735,6 +899,13 @@ class MainWindow(QMainWindow):
         shared_row.addStretch()
         vpa.addLayout(shared_row)
 
+        # Live 4-color calibration swatch bars (White / Yellow / Blue / Gray)
+        self.swatch_hdr = CalibrationSwatchRow("HDR10")
+        self.swatch_dv = CalibrationSwatchRow("DV")
+        self.swatch_dv.setVisible(False)
+        vpa.addWidget(self.swatch_hdr)
+        vpa.addWidget(self.swatch_dv)
+
         right.addWidget(gb_params)
 
         # Bottom execution bar
@@ -776,20 +947,28 @@ class MainWindow(QMainWindow):
 
         self.mode_group.idClicked.connect(self._on_mode_changed)
 
-        # Presets
-        self.btn_preset_smart.clicked.connect(self._on_apply_recommended)
-        self.btn_preset_soft.clicked.connect(lambda: self._set_target_dialogue(150))
-        self.btn_preset_std.clicked.connect(lambda: self._set_peak(203))
-        self.btn_preset_bright.clicked.connect(lambda: self._set_peak(600))
+        # HDR10 / DV output spec & calibration presets
+        self.chk_out_hdr10.toggled.connect(self._on_spec_toggled)
+        self.chk_out_dv.toggled.connect(self._on_spec_toggled)
+        self.combo_preview_spec.currentIndexChanged.connect(self._refresh_preview)
+        self.combo_hdr_preset.currentIndexChanged.connect(self._on_hdr_preset_changed)
+        self.combo_dv_preset.currentIndexChanged.connect(self._on_dv_preset_changed)
 
         # Linked SDR -> HDR sliders
         self.slider_peak.valueChanged.connect(self._on_peak_changed)
         self.spin_peak.valueChanged.connect(self._on_peak_changed)
         self.slider_dlg.valueChanged.connect(self._on_dlg_changed)
         self.spin_dlg.valueChanged.connect(self._on_dlg_changed)
+        self.spin_sat.valueChanged.connect(self._on_params_changed)
+        self.spin_mid.valueChanged.connect(self._on_params_changed)
         self.combo_in_gamma.currentIndexChanged.connect(self._on_params_changed)
         self.combo_in_matrix.currentIndexChanged.connect(self._on_params_changed)
         self.chk_to_bt2020.toggled.connect(self._on_params_changed)
+
+        # DV secondary calibration spinboxes
+        self.spin_dv_nits.valueChanged.connect(self._on_dv_params_changed)
+        self.spin_dv_sat.valueChanged.connect(self._on_dv_params_changed)
+        self.spin_dv_mid.valueChanged.connect(self._on_dv_params_changed)
 
         # Linked HDR adjust sliders
         self.slider_gain.valueChanged.connect(lambda v: self._on_gain_changed(v / 100.0))
@@ -1002,9 +1181,42 @@ class MainWindow(QMainWindow):
             return "hdr_adjust"
         return "hdr_to_sdr"
 
-    def _build_config(self) -> core.ConvertConfig:
+    def _effective_in_gamma(self) -> float:
+        return float(self.combo_in_gamma.currentData() or 2.4) * float(self.spin_mid.value())
+
+    def _typical_sdr_y(self) -> int:
+        if self._current_analysis and not self._current_analysis.is_likely_hdr:
+            return self._current_analysis.typical_y
+        return 157
+
+    def _build_dv_config(self) -> core.ConvertConfig:
+        base_g = float(self.combo_in_gamma.currentData() or 2.4)
+        dv_mid = float(self.spin_dv_mid.value())
+        dv_nits = float(self.spin_dv_nits.value())
+        dv_peak = core.peak_for_target_dialogue(self._typical_sdr_y(), dv_nits, base_g * dv_mid)
         return core.ConvertConfig(
-            mode=self._current_mode(),
+            mode="sdr_to_hdr",
+            peak_nits=dv_peak,
+            input_gamma=base_g,
+            input_matrix=str(self.combo_in_matrix.currentData() or "bt709"),
+            convert_to_bt2020=self.chk_to_bt2020.isChecked(),
+            neutral_snap_tol=5 if self.chk_pure_white.isChecked() else 0,
+            fix_frame_timing=self.chk_fix_timing.isChecked(),
+            timing_pad_ms=1.0,
+            saturation_boost=float(self.spin_dv_sat.value()),
+            midtone_gamma_scale=dv_mid,
+            output_tag="DV",
+        )
+
+    def _build_config(self) -> core.ConvertConfig:
+        mode = self._current_mode()
+        dual_active = mode == "sdr_to_hdr" and self.chk_out_hdr10.isChecked() and self.chk_out_dv.isChecked()
+        only_dv = mode == "sdr_to_hdr" and not self.chk_out_hdr10.isChecked() and self.chk_out_dv.isChecked()
+        tag = "HDR10" if (dual_active or (mode == "sdr_to_hdr" and self.chk_out_hdr10.isChecked())) else ""
+        if only_dv:
+            return self._build_dv_config()
+        return core.ConvertConfig(
+            mode=mode,
             peak_nits=float(self.spin_peak.value()),
             input_gamma=float(self.combo_in_gamma.currentData() or 2.4),
             input_matrix=str(self.combo_in_matrix.currentData() or "bt709"),
@@ -1016,15 +1228,78 @@ class MainWindow(QMainWindow):
             neutral_snap_tol=5 if self.chk_pure_white.isChecked() else 0,
             fix_frame_timing=self.chk_fix_timing.isChecked(),
             timing_pad_ms=1.0,
+            saturation_boost=float(self.spin_sat.value()) if mode == "sdr_to_hdr" else 1.0,
+            midtone_gamma_scale=float(self.spin_mid.value()) if mode == "sdr_to_hdr" else 1.0,
+            output_tag=tag,
         )
+
+    def _on_spec_toggled(self) -> None:
+        h = self.chk_out_hdr10.isChecked()
+        d = self.chk_out_dv.isChecked()
+        if not h and not d:
+            # Keep at least one checked
+            sender = self.sender()
+            if sender is self.chk_out_dv:
+                self.chk_out_hdr10.setChecked(True)
+                h = True
+            else:
+                self.chk_out_dv.setChecked(True)
+                d = True
+        dual = h and d
+        self.lbl_dual_badge.setVisible(dual)
+        self.widget_dv_row.setVisible(d)
+        self.combo_preview_spec.setEnabled(dual)
+        if not dual:
+            self.combo_preview_spec.blockSignals(True)
+            self.combo_preview_spec.setCurrentIndex(1 if d else 0)
+            self.combo_preview_spec.blockSignals(False)
+        self._update_suffix_auto()
+        self._refresh_swatches()
+        self._refresh_preview()
+
+    def _on_hdr_preset_changed(self, _idx: int) -> None:
+        data = self.combo_hdr_preset.currentData()
+        if not data:
+            return
+        val, sat, mid, kind = data
+        self._updating_links = True
+        self.spin_sat.setValue(sat)
+        self.spin_mid.setValue(mid)
+        self._updating_links = False
+        if kind == "peak":
+            self._set_peak(int(round(val)))
+        else:
+            self._set_target_dialogue(int(round(val)))
+
+    def _on_dv_preset_changed(self, _idx: int) -> None:
+        data = self.combo_dv_preset.currentData()
+        if not data:
+            return
+        nits, sat, mid = data
+        self._updating_links = True
+        self.spin_dv_nits.setValue(int(nits))
+        self.spin_dv_sat.setValue(float(sat))
+        self.spin_dv_mid.setValue(float(mid))
+        self._updating_links = False
+        self._refresh_swatches()
+        self._refresh_preview()
+
+    def _on_dv_params_changed(self) -> None:
+        if self._updating_links:
+            return
+        self._update_suffix_auto()
+        self._refresh_swatches()
+        self._refresh_preview()
 
     def _on_mode_changed(self, idx: int) -> None:
         self.stack_params.setCurrentIndex(idx)
         self._update_suffix_auto()
+        self._refresh_swatches()
         self._refresh_preview()
 
     def _on_pure_white_toggled(self, checked: bool) -> None:
         self._update_suffix_auto()
+        self._refresh_swatches()
         self._refresh_preview()
 
     def _on_fix_timing_toggled(self, checked: bool) -> None:
@@ -1038,6 +1313,7 @@ class MainWindow(QMainWindow):
         self._updating_links = False
         self._sync_dlg_from_peak()
         self._update_suffix_auto()
+        self._refresh_swatches()
         self._refresh_preview()
 
     def _set_target_dialogue(self, target_nits: int) -> None:
@@ -1052,13 +1328,12 @@ class MainWindow(QMainWindow):
         self._updating_links = False
         self._sync_dlg_from_peak()
         self._update_suffix_auto()
+        self._refresh_swatches()
         self._refresh_preview()
 
     def _sync_dlg_from_peak(self) -> None:
-        typical_y = self._current_analysis.typical_y if self._current_analysis else 157
-        if self._current_analysis and self._current_analysis.is_likely_hdr:
-            typical_y = 157
-        gamma = float(self.combo_in_gamma.currentData() or 2.4)
+        typical_y = self._typical_sdr_y()
+        gamma = self._effective_in_gamma()
         dlg = int(round(core.target_dialogue_for_peak(typical_y, float(self.spin_peak.value()), gamma)))
         dlg = max(80, min(400, dlg))
         self._updating_links = True
@@ -1069,10 +1344,8 @@ class MainWindow(QMainWindow):
     def _on_dlg_changed(self, target_nits: int) -> None:
         if self._updating_links:
             return
-        typical_y = self._current_analysis.typical_y if self._current_analysis else 157
-        if self._current_analysis and self._current_analysis.is_likely_hdr:
-            typical_y = 157
-        gamma = float(self.combo_in_gamma.currentData() or 2.4)
+        typical_y = self._typical_sdr_y()
+        gamma = self._effective_in_gamma()
         peak = int(round(core.peak_for_target_dialogue(typical_y, float(target_nits), gamma)))
         peak = max(100, min(1500, peak))
         self._updating_links = True
@@ -1082,6 +1355,7 @@ class MainWindow(QMainWindow):
         self.spin_peak.setValue(peak)
         self._updating_links = False
         self._update_suffix_auto()
+        self._refresh_swatches()
         self._refresh_preview()
 
     def _set_gain(self, gain: float) -> None:
@@ -1141,9 +1415,50 @@ class MainWindow(QMainWindow):
         self._refresh_preview()
 
     def _on_params_changed(self) -> None:
+        if self._updating_links:
+            return
         self._sync_dlg_from_peak()
         self._update_suffix_auto()
+        self._refresh_swatches()
         self._refresh_preview()
+
+    def _refresh_swatches(self) -> None:
+        mode = self._current_mode()
+        typ_y = self._typical_sdr_y() if mode == "sdr_to_hdr" else 235
+        if mode == "sdr_to_hdr":
+            show_h = self.chk_out_hdr10.isChecked()
+            show_d = self.chk_out_dv.isChecked()
+            self.swatch_hdr.setVisible(show_h)
+            self.swatch_dv.setVisible(show_d)
+            if show_h:
+                sw, pq, yv = core.compute_calibration_swatches(self._build_config() if not (show_d and not show_h) else self._build_hdr10_config(), typ_y)
+                self.swatch_hdr.set_data("HDR10", sw, pq, yv)
+            if show_d:
+                sw, pq, yv = core.compute_calibration_swatches(self._build_dv_config(), typ_y)
+                self.swatch_dv.set_data("DV", sw, pq, yv)
+        elif mode == "hdr_adjust":
+            self.swatch_hdr.setVisible(True)
+            self.swatch_dv.setVisible(False)
+            sw, pq, yv = core.compute_calibration_swatches(self._build_config(), 235)
+            self.swatch_hdr.set_data("HDR", sw, pq, yv)
+        else:
+            self.swatch_hdr.setVisible(False)
+            self.swatch_dv.setVisible(False)
+
+    def _build_hdr10_config(self) -> core.ConvertConfig:
+        return core.ConvertConfig(
+            mode="sdr_to_hdr",
+            peak_nits=float(self.spin_peak.value()),
+            input_gamma=float(self.combo_in_gamma.currentData() or 2.4),
+            input_matrix=str(self.combo_in_matrix.currentData() or "bt709"),
+            convert_to_bt2020=self.chk_to_bt2020.isChecked(),
+            neutral_snap_tol=5 if self.chk_pure_white.isChecked() else 0,
+            fix_frame_timing=self.chk_fix_timing.isChecked(),
+            timing_pad_ms=1.0,
+            saturation_boost=float(self.spin_sat.value()),
+            midtone_gamma_scale=float(self.spin_mid.value()),
+            output_tag="HDR10",
+        )
 
     # ------------------------------------------------------------------ Output
     def _on_output_mode_changed(self) -> None:
@@ -1221,9 +1536,20 @@ class MainWindow(QMainWindow):
                 f"主亮度 <b>Y={orig_main:.0f}</b> · 最高 <b>Y={orig_max:.0f}</b>"
             )
 
-        # Render Converted
-        conv_pal = core.convert_palette(sf.palette, cfg)
-        out_hdr = core.output_is_hdr(cfg, a.is_likely_hdr)
+        # Render Converted (uses active preview spec in SDR->HDR dual mode)
+        self._refresh_swatches()
+        if self._current_mode() == "sdr_to_hdr" and self.chk_out_dv.isChecked() and self.combo_preview_spec.currentData() == "dv":
+            preview_cfg = self._build_dv_config()
+            spec_label = "DV PQ 模拟"
+        elif self._current_mode() == "sdr_to_hdr":
+            preview_cfg = self._build_hdr10_config()
+            spec_label = "HDR10 PQ 模拟"
+        else:
+            preview_cfg = cfg
+            spec_label = "HDR PQ 模拟"
+
+        conv_pal = core.convert_palette(sf.palette, preview_cfg)
+        out_hdr = core.output_is_hdr(preview_cfg, a.is_likely_hdr)
         new_rgba, new_main, new_max = core.render_sample_rgba(
             sf,
             palette_override=conv_pal,
@@ -1233,7 +1559,7 @@ class MainWindow(QMainWindow):
         self.lbl_new_img.setPixmap(self._rgba_to_pixmap(new_rgba, sf.crop_w, sf.crop_h, self.lbl_new_img))
         if out_hdr:
             btxt, bcol = _rating_badge(new_main)
-            self.lbl_new_title.setText("转换后预览（HDR PQ 模拟）")
+            self.lbl_new_title.setText(f"转换后预览（{spec_label}）")
             self.lbl_new_info.setText(
                 f"主亮度 <b style='color:{bcol}'>{btxt}</b> · 最高 <b>{new_max:.0f} nits</b>"
             )
@@ -1257,30 +1583,40 @@ class MainWindow(QMainWindow):
             self.lbl_status.setText("正在取消...")
             return
 
-        suffix = self.edit_suffix.text().strip()
-        if not suffix:
-            suffix = core.suggest_suffix(self._build_config())
         custom_dir = self.edit_out_dir.text().strip() if self.rb_out_custom.isChecked() else ""
         if self.rb_out_custom.isChecked() and not custom_dir:
             QMessageBox.warning(self, "请选择输出目录", "你选择了自定义输出目录，但还没有指定文件夹。")
             return
 
-        jobs: List[tuple[str, str]] = []
+        # Build list of (config, auto_suffix) pairs (supports HDR10 + DV dual output)
+        mode = self._current_mode()
+        cfgs: List[core.ConvertConfig] = []
+        if mode == "sdr_to_hdr":
+            if self.chk_out_hdr10.isChecked():
+                cfgs.append(self._build_hdr10_config())
+            if self.chk_out_dv.isChecked():
+                cfgs.append(self._build_dv_config())
+        else:
+            cfgs.append(self._build_config())
+
+        jobs: List[tuple[str, str, core.ConvertConfig]] = []
+        user_suffix = self.edit_suffix.text().strip()
         for src in self._files:
             stem, ext = os.path.splitext(os.path.basename(src))
             out_dir = custom_dir if custom_dir else os.path.dirname(src)
-            dst = os.path.join(out_dir, f"{stem}{suffix}{ext}")
-            if os.path.normcase(os.path.abspath(src)) == os.path.normcase(os.path.abspath(dst)):
-                dst = os.path.join(out_dir, f"{stem}{suffix}_new{ext}")
-            jobs.append((src, dst))
+            for cfg in cfgs:
+                sfx = user_suffix if (len(cfgs) == 1 and self._suffix_user_edited and user_suffix) else core.suggest_suffix(cfg)
+                dst = os.path.join(out_dir, f"{stem}{sfx}{ext}")
+                if os.path.normcase(os.path.abspath(src)) == os.path.normcase(os.path.abspath(dst)):
+                    dst = os.path.join(out_dir, f"{stem}{sfx}_new{ext}")
+                jobs.append((src, dst, cfg))
 
         self._last_output_dir = os.path.dirname(jobs[0][1])
-        cfg = self._build_config()
 
         self.progress.setValue(0)
         self.btn_convert.setText("取消转换")
         self.btn_open_out.setEnabled(False)
-        self._convert_worker = ConvertWorker(jobs, cfg)
+        self._convert_worker = ConvertWorker(jobs)
         self._convert_worker.progress.connect(self._on_convert_progress)
         self._convert_worker.finished_all.connect(self._on_convert_finished)
         self._convert_worker.start()
@@ -1370,8 +1706,11 @@ def main() -> int:
         analysis = core.analyze_sup_file(sup_path, max_samples=10)
         win._analyses[os.path.normpath(sup_path)] = analysis
         win._show_analysis(analysis)
-        # Pick first representative frame and apply recommended settings
+        # Pick first representative frame, apply recommended settings, and enable DV dual preview for screenshot
         win._on_apply_recommended()
+        win.chk_out_dv.setChecked(True)
+        win._refresh_swatches()
+        win._refresh_preview()
         for _ in range(10):
             app.processEvents()
         win.grab().save(out_png, "PNG")
